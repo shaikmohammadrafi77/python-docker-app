@@ -4,9 +4,11 @@ pipeline {
 
     options {
         skipDefaultCheckout(true)
+        timestamps()
     }
 
     stages {
+
         stage('Checkout Code') {
             steps {
                 echo 'Checking out source code from GitHub'
@@ -23,8 +25,11 @@ pipeline {
         stage('Install Dependencies') {
             steps {
                 dir('Project') {
-                    sh 'python3 -m venv .venv'
-                    sh '.venv/bin/pip install -r requirements.txt'
+                    sh '''
+                        set -eu
+                        python3 -m venv .venv
+                        .venv/bin/pip install -r requirements.txt
+                    '''
                 }
             }
         }
@@ -32,38 +37,42 @@ pipeline {
         stage('Validate Application') {
             steps {
                 dir('Project') {
-                    sh '.venv/bin/python -m py_compile app.py'
+                    sh '''
+                        set -eu
+                        .venv/bin/python -m py_compile app.py
+                        echo "Python syntax validation successful"
+                    '''
                 }
             }
         }
-        
-stage('Run Automated Tests') {
-    steps {
-        dir('Project') {
-            sh '''
-                set -eu
-                mkdir -p test-reports
 
-                if [ -f test_app.py ]; then
-                    .venv/bin/python -m pip install unittest-xml-reporting
+        stage('Run Automated Tests') {
+            steps {
+                dir('Project') {
+                    sh '''
+                        set -eu
+                        mkdir -p test-reports
 
-                    .venv/bin/python -m xmlrunner discover \
-                        -s . -p "test_app.py" -o test-reports
-                else
-                    echo "WARNING: No test_app.py found."
-                    echo "Skipping automated tests."
-                fi
-            '''
+                        if [ -f test_app.py ]; then
+                            .venv/bin/python -m pip install unittest-xml-reporting
+
+                            .venv/bin/python -m xmlrunner discover \
+                                -s . -p "test_app.py" -o test-reports
+                        else
+                            echo "WARNING: No test_app.py found."
+                            echo "Automated tests skipped."
+                        fi
+                    '''
+                }
+            }
+
+            post {
+                always {
+                    junit allowEmptyResults: true,
+                          testResults: 'Project/test-reports/*.xml'
+                }
+            }
         }
-    }
-
-    post {
-        always {
-            junit allowEmptyResults: true,
-                  testResults: 'Project/test-reports/*.xml'
-        }
-    }
-}
 
         stage('Deploy to EC2') {
             steps {
@@ -77,14 +86,15 @@ stage('Run Automated Tests') {
                     sh '''
                         set -eu
 
-                        echo "Creating release archive..."
+                        echo "Creating application release..."
 
                         tar -czf bugtracker-release.tar.gz \
                             -C Project app.py requirements.txt templates
 
-                        echo "Copying release to application EC2..."
+                        echo "Copying release to Ubuntu EC2..."
 
                         scp -i "$SSH_KEY" \
+                            -o BatchMode=yes \
                             -o StrictHostKeyChecking=accept-new \
                             bugtracker-release.tar.gz \
                             "$SSH_USER@10.0.1.13:/tmp/bugtracker-release.tar.gz"
@@ -92,6 +102,7 @@ stage('Run Automated Tests') {
                         echo "Deploying application..."
 
                         ssh -i "$SSH_KEY" \
+                            -o BatchMode=yes \
                             -o StrictHostKeyChecking=accept-new \
                             "$SSH_USER@10.0.1.13" 'set -eu
 
@@ -104,6 +115,16 @@ stage('Run Automated Tests') {
                             }
                             trap cleanup EXIT
 
+                            if [ ! -d "$APP_DIR" ]; then
+                                echo "ERROR: Application directory not found: $APP_DIR"
+                                exit 1
+                            fi
+
+                            if [ ! -x "$APP_DIR/.venv/bin/pip" ]; then
+                                echo "ERROR: Remote Python virtual environment not found"
+                                exit 1
+                            fi
+
                             tar -xzf /tmp/bugtracker-release.tar.gz \
                                 -C "$RELEASE_DIR"
 
@@ -115,7 +136,7 @@ stage('Run Automated Tests') {
                             "$APP_DIR/.venv/bin/pip" install \
                                 -r "$APP_DIR/requirements.txt"
 
-                            echo "Restarting bugtracker service..."
+                            echo "Restarting Bugtracker service..."
 
                             sudo systemctl restart bugtracker
                             sudo systemctl is-active --quiet bugtracker
@@ -129,6 +150,7 @@ stage('Run Automated Tests') {
                                 fi
 
                                 if [ "$i" -eq 12 ]; then
+                                    echo "Application health check failed"
                                     sudo journalctl -u bugtracker -n 50 --no-pager
                                     exit 1
                                 fi
@@ -139,6 +161,8 @@ stage('Run Automated Tests') {
                             echo "Deployment successful"
                             '
                     '''
+
+                    sh 'rm -f bugtracker-release.tar.gz'
                 }
             }
         }
@@ -158,4 +182,3 @@ stage('Run Automated Tests') {
         }
     }
 }
-
