@@ -9,6 +9,7 @@ pipeline {
 
     stages {
 
+        // STAGE 1: Checkout source code
         stage('Checkout Code') {
             steps {
                 echo 'Checking out source code from GitHub'
@@ -16,17 +17,20 @@ pipeline {
             }
         }
 
+        // STAGE 2: Check Python
         stage('Check Python') {
             steps {
                 sh 'python3 --version'
             }
         }
 
+        // STAGE 3: Install dependencies
         stage('Install Dependencies') {
             steps {
                 dir('Project') {
                     sh '''
                         set -eu
+
                         python3 -m venv .venv
                         .venv/bin/pip install -r requirements.txt
                     '''
@@ -34,46 +38,42 @@ pipeline {
             }
         }
 
+        // STAGE 4: Validate Python application
         stage('Validate Application') {
             steps {
                 dir('Project') {
                     sh '''
                         set -eu
+
                         .venv/bin/python -m py_compile app.py
-                        echo "Python syntax validation successful"
+
+                        echo "Application validation successful"
                     '''
                 }
             }
         }
 
+        // STAGE 5: Run automated tests if available
         stage('Run Automated Tests') {
             steps {
                 dir('Project') {
                     sh '''
                         set -eu
-                        mkdir -p test-reports
 
                         if [ -f test_app.py ]; then
-                            .venv/bin/python -m pip install unittest-xml-reporting
+                            echo "Running automated tests..."
 
-                            .venv/bin/python -m xmlrunner discover \
-                                -s . -p "test_app.py" -o test-reports
+                            .venv/bin/python -m unittest test_app
                         else
-                            echo "WARNING: No test_app.py found."
+                            echo "WARNING: test_app.py not found."
                             echo "Automated tests skipped."
                         fi
                     '''
                 }
             }
-
-            post {
-                always {
-                    junit allowEmptyResults: true,
-                          testResults: 'Project/test-reports/*.xml'
-                }
-            }
         }
 
+        // STAGE 6: Deploy application to Ubuntu EC2
         stage('Deploy to EC2') {
             steps {
                 withCredentials([
@@ -83,13 +83,15 @@ pipeline {
                         usernameVariable: 'SSH_USER'
                     )
                 ]) {
+
                     sh '''
                         set -eu
 
                         echo "Creating application release..."
 
                         tar -czf bugtracker-release.tar.gz \
-                            -C Project app.py requirements.txt templates
+                            -C Project \
+                            app.py requirements.txt templates
 
                         echo "Copying release to Ubuntu EC2..."
 
@@ -99,7 +101,7 @@ pipeline {
                             bugtracker-release.tar.gz \
                             "$SSH_USER@10.0.1.13:/tmp/bugtracker-release.tar.gz"
 
-                        echo "Deploying application..."
+                        echo "Connecting to application EC2..."
 
                         ssh -i "$SSH_KEY" \
                             -o BatchMode=yes \
@@ -107,31 +109,44 @@ pipeline {
                             "$SSH_USER@10.0.1.13" 'set -eu
 
                             APP_DIR=/home/ubuntu/e-bugtracker/Project
+
                             RELEASE_DIR=$(mktemp -d /tmp/bugtracker-release.XXXXXX)
 
                             cleanup() {
                                 rm -rf "$RELEASE_DIR"
                                 rm -f /tmp/bugtracker-release.tar.gz
                             }
+
                             trap cleanup EXIT
 
+                            echo "Checking application directory..."
+
                             if [ ! -d "$APP_DIR" ]; then
-                                echo "ERROR: Application directory not found: $APP_DIR"
+                                echo "ERROR: Application directory not found"
                                 exit 1
                             fi
 
                             if [ ! -x "$APP_DIR/.venv/bin/pip" ]; then
-                                echo "ERROR: Remote Python virtual environment not found"
+                                echo "ERROR: Python virtual environment not found"
                                 exit 1
                             fi
+
+                            echo "Extracting application release..."
 
                             tar -xzf /tmp/bugtracker-release.tar.gz \
                                 -C "$RELEASE_DIR"
 
-                            cp "$RELEASE_DIR/app.py" "$APP_DIR/app.py"
-                            cp "$RELEASE_DIR/requirements.txt" "$APP_DIR/requirements.txt"
+                            echo "Updating application files..."
 
-                            cp -a "$RELEASE_DIR/templates/." "$APP_DIR/templates/"
+                            cp "$RELEASE_DIR/app.py" "$APP_DIR/app.py"
+
+                            cp "$RELEASE_DIR/requirements.txt" \
+                                "$APP_DIR/requirements.txt"
+
+                            cp -a "$RELEASE_DIR/templates/." \
+                                "$APP_DIR/templates/"
+
+                            echo "Installing application dependencies..."
 
                             "$APP_DIR/.venv/bin/pip" install \
                                 -r "$APP_DIR/requirements.txt"
@@ -139,19 +154,29 @@ pipeline {
                             echo "Restarting Bugtracker service..."
 
                             sudo systemctl restart bugtracker
+
                             sudo systemctl is-active --quiet bugtracker
 
                             echo "Checking application health..."
 
                             for i in $(seq 1 12); do
-                                if curl -fsS http://127.0.0.1:5000/ >/dev/null; then
+
+                                if curl -fsS \
+                                    http://127.0.0.1:5000/ >/dev/null; then
+
                                     echo "Application health check passed"
                                     break
                                 fi
 
                                 if [ "$i" -eq 12 ]; then
+
                                     echo "Application health check failed"
-                                    sudo journalctl -u bugtracker -n 50 --no-pager
+
+                                    sudo journalctl \
+                                        -u bugtracker \
+                                        -n 50 \
+                                        --no-pager
+
                                     exit 1
                                 fi
 
@@ -168,7 +193,9 @@ pipeline {
         }
     }
 
+    // PIPELINE RESULT
     post {
+
         success {
             echo 'CI/CD pipeline completed successfully!'
         }
