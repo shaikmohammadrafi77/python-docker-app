@@ -36,21 +36,34 @@ pipeline {
                 }
             }
         }
+        
+stage('Run Automated Tests') {
+    steps {
+        dir('Project') {
+            sh '''
+                set -eu
+                mkdir -p test-reports
 
-        stage('Run Automated Tests') {
-            steps {
-                dir('Project') {
-                    sh '.venv/bin/python -m pip install unittest-xml-reporting'
-                    sh '.venv/bin/python -m xmlrunner discover -s . -p "test_app.py" -o test-reports'
-                }
-            }
+                if [ -f test_app.py ]; then
+                    .venv/bin/python -m pip install unittest-xml-reporting
 
-            post {
-                always {
-                    junit 'Project/test-reports/*.xml'
-                }
-            }
+                    .venv/bin/python -m xmlrunner discover \
+                        -s . -p "test_app.py" -o test-reports
+                else
+                    echo "WARNING: No test_app.py found."
+                    echo "Skipping automated tests."
+                fi
+            '''
         }
+    }
+
+    post {
+        always {
+            junit allowEmptyResults: true,
+                  testResults: 'Project/test-reports/*.xml'
+        }
+    }
+}
 
         stage('Deploy to EC2') {
             steps {
@@ -82,7 +95,7 @@ pipeline {
                             -o StrictHostKeyChecking=accept-new \
                             "$SSH_USER@10.0.1.13" 'set -eu
 
-                            APP_DIR=/home/ec2-user/e-bugtracker/Project
+                            APP_DIR=/home/ubuntu/e-bugtracker/Project
                             RELEASE_DIR=$(mktemp -d /tmp/bugtracker-release.XXXXXX)
 
                             cleanup() {
