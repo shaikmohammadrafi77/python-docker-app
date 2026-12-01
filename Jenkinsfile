@@ -2,11 +2,15 @@
 pipeline {
     agent any
 
+    options {
+        skipDefaultCheckout(true)
+    }
+
     stages {
         stage('Checkout Code') {
             steps {
-                git branch: 'main',
-                    url: 'git@github.com:shaikmohammadrafi77/e-bugtracker.git'
+                echo 'Checking out source code from GitHub'
+                checkout scm
             }
         }
 
@@ -78,62 +82,48 @@ pipeline {
                             -o StrictHostKeyChecking=accept-new \
                             "$SSH_USER@10.0.1.13" 'set -eu
 
-                                APP_DIR=/home/ec2-user/e-bugtracker/Project
-                                RELEASE_DIR=$(mktemp -d /tmp/bugtracker-release.XXXXXX)
+                            APP_DIR=/home/ec2-user/e-bugtracker/Project
+                            RELEASE_DIR=$(mktemp -d /tmp/bugtracker-release.XXXXXX)
 
-                                cleanup() {
-                                    rm -rf "$RELEASE_DIR"
-                                    rm -f /tmp/bugtracker-release.tar.gz
-                                }
-                                trap cleanup EXIT
+                            cleanup() {
+                                rm -rf "$RELEASE_DIR"
+                                rm -f /tmp/bugtracker-release.tar.gz
+                            }
+                            trap cleanup EXIT
 
-                                tar -xzf /tmp/bugtracker-release.tar.gz \
-                                    -C "$RELEASE_DIR"
+                            tar -xzf /tmp/bugtracker-release.tar.gz \
+                                -C "$RELEASE_DIR"
 
-                                cp "$RELEASE_DIR/app.py" \
-                                    "$APP_DIR/app.py"
+                            cp "$RELEASE_DIR/app.py" "$APP_DIR/app.py"
+                            cp "$RELEASE_DIR/requirements.txt" "$APP_DIR/requirements.txt"
 
-                                cp "$RELEASE_DIR/requirements.txt" \
-                                    "$APP_DIR/requirements.txt"
+                            cp -a "$RELEASE_DIR/templates/." "$APP_DIR/templates/"
 
-                                cp -a "$RELEASE_DIR/templates/." \
-                                    "$APP_DIR/templates/"
+                            "$APP_DIR/.venv/bin/pip" install \
+                                -r "$APP_DIR/requirements.txt"
 
-                                "$APP_DIR/.venv/bin/pip" install \
-                                    -r "$APP_DIR/requirements.txt"
+                            echo "Restarting bugtracker service..."
 
-                                echo "Restarting bugtracker service..."
+                            sudo systemctl restart bugtracker
+                            sudo systemctl is-active --quiet bugtracker
 
-                                sudo systemctl restart bugtracker
+                            echo "Checking application health..."
 
-                                sudo systemctl is-active --quiet bugtracker
+                            for i in $(seq 1 12); do
+                                if curl -fsS http://127.0.0.1:5000/ >/dev/null; then
+                                    echo "Application health check passed"
+                                    break
+                                fi
 
-                                echo "Waiting for application health check..."
+                                if [ "$i" -eq 12 ]; then
+                                    sudo journalctl -u bugtracker -n 50 --no-pager
+                                    exit 1
+                                fi
 
-                                for i in $(seq 1 12); do
-                                    if curl -fsS \
-                                        http://127.0.0.1:5000/ \
-                                        >/dev/null; then
+                                sleep 5
+                            done
 
-                                        echo "Application health check passed"
-                                        break
-                                    fi
-
-                                    if [ "$i" -eq 12 ]; then
-                                        echo "Application health check failed"
-
-                                        sudo journalctl \
-                                            -u bugtracker \
-                                            -n 50 \
-                                            --no-pager
-
-                                        exit 1
-                                    fi
-
-                                    sleep 5
-                                done
-
-                                echo "Deployment successful"
+                            echo "Deployment successful"
                             '
                     '''
                 }
@@ -155,3 +145,4 @@ pipeline {
         }
     }
 }
+
